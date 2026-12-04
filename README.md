@@ -1,209 +1,117 @@
 # 🐕 LogHound: AI-Powered Log Diagnostics Engine
 
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)](https://react.dev/)
 [![Python](https://img.shields.io/badge/Python-3.12-blue?logo=python&logoColor=white)](https://www.python.org/)
-[![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)](https://react.dev/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.0-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![License](https://img.shields.io/badge/License-Apache--2.0-green)](./LICENSE)
-[![Status](https://img.shields.io/badge/Status-Active-success)](#)
+[![CI](https://github.com/GrantonM/loghound/actions/workflows/ci.yml/badge.svg)](https://github.com/GrantonM/loghound/actions/workflows/ci.yml)
 
-LogHound is an AI-powered log analysis tool for developers, SREs, and cybersecurity students. By parsing raw application, database, container, or server logs alongside your connected codebase files, LogHound instantly pinpoints the precise file and line location of errors, isolates the technical root cause, and formulates evidence-backed diagnostics and actionable remediation suggestions.
+LogHound is an AI-powered log diagnostics engine for developers, SREs, and DevOps engineers. Paste raw application, database, container, or server logs (optionally alongside your local codebase files), and LogHound automatically scrubs secrets, pinpoints the exact file and line of failure, builds a chronological incident timeline, and generates evidence-backed remediation steps.
 
 ---
 
-## 🔍 Quick Example
+## ✨ Key Capabilities
 
-### 1. Ingest Raw Stacktrace
-```text
-ERROR sqlalchemy.exc.PendingRollbackError: This Session's transaction has been rolled back due to a previous exception in this transaction...
-```
-
-### 2. SRE Agent Response
-* **Severity Level:** `🚨 CRITICAL`
-* **Root Cause:** Database connection pool transaction was not rolled back after an external payment gateway timeout exception occurred.
-* **Suggested Fix:** Add a rollback handler inside the exception block before executing any consecutive queries:
-  ```python
-  try:
-      db.session.commit()
-  except Exception as e:
-      db.session.rollback() # ← Critical missing step
-      raise e
-  ```
+- **Universal AI & Local LLM Support:** Works with **any** API key (OpenRouter, OpenAI, Google Gemini, Anthropic, Groq, DeepSeek, Mistral, Together AI, xAI) with automatic key-prefix detection & live endpoint verification — **plus zero-key local models** via **Ollama**, **LM Studio**, or any custom OpenAI-compatible server.
+- **Instant File & Callstack Localization:** Pinpoints the exact file path, line number, function, and runtime context of failures.
+- **Client-Side Secret & PII Sanitization:** Automatically redacts emails, IP addresses, database passwords, Bearer tokens, and API keys before logs leave your browser.
+- **Connected Codebase Context:** Drag-and-drop source files or folders so diagnostics reference your actual codebase for line-level fixes.
+- **Offline Demo & Heuristic Mode:** Inspect sample incidents or parse stack traces locally even without an API key.
+- **One-Click Markdown Export & Local History:** Export structured incident reports for tickets or post-mortems.
 
 ---
 
 ## 🏗️ Architecture
 
 ```text
-       Raw Server Logs + Connected Codebase files
+       Raw Server Logs + Optional Codebase Files
                           ↓
-                   Log Sanitizer
-       (Scrubs passwords, API keys, and Secrets)
+              Client-Side Log Sanitizer
+       (Redacts emails, IPs, tokens & DB passwords)
                           ↓
-               SRE Prompt Builder Context
+            Universal Provider / Local LLM Router
+  (Auto-verifies keys & routes to Cloud APIs or Ollama/LM Studio)
                           ↓
-                 AI Analysis Engine
-       (Triage, Root Cause, Chronological Events)
+         Multi-Agent SRE Diagnostics Engine
+    (Triage → Factual Audit → Root Cause & Remediations)
                           ↓
-               Multi-Agent Coordinator
-       (Confidence Scoring, Timeline Synthesizer)
-                          ↓
-        Human-Readable Diagnostics Report UI
+     Interactive Dashboard + Timeline + Markdown Export
 ```
 
-LogHound uses a modular full-stack architecture where:
-- `server.ts` manages the Express server, static assets, and the SRE cooperative analysis pipeline with Google Gemini & OpenRouter APIs.
-- `src/App.tsx` renders the modern dashboard, the file/folder upload dropzones, and the dynamic visual timeline.
-- `src/utils.ts` handles log scrubbing, telemetry sanitization, and fallback heuristics.
+- **Web App (`server.ts` + `src/`):** Express API (`POST /api/analyze`, `POST /api/verify-provider`, `GET /api/config`) + React 19 / Vite / Tailwind dashboard.
+- **Python Dashboard (`app.py` + `analyzer.py`):** Standalone Streamlit interface supporting cloud OpenAI-compatible keys and local LLM endpoints.
 
 ---
 
-## ✨ Features
+## 🚀 Quickstart
 
-* **Instant File & Callstack Localization:** Pinpoints exactly where in the source code or framework the failure triggered (File path, Line number, Function, and Context).
-* **Multi-Format Log Parser:** Automatically classifies and analyzes multi-line logs, container crashes, database locks, Django validation warning, or raw tracebacks.
-* **Intelligent Severity Leveling:** Categorizes logs into four distinct danger levels (**Critical**, **High**, **Medium**, and **Low**) to help prioritize incident responses.
-* **Plain English Explanations:** Explains complex nested stack traces and underlying infrastructure crashes in conversational, clear prose.
-* **Actionable Solutions & Code Snippets:** Synthesizes actionable, step-by-step resolution scripts, terminal commands, or config updates with side-by-side reference examples.
-* **Log Sanitization & Security Protection:** Automatically scrubs raw passwords, secret credentials, or API keys from logs before sending queries to secure APIs.
-* **One-Click Export:** Instantly download structured Markdown diagnostics reports for incident tracking or ticket attachments.
+### Option 1: Full-Stack Web App (Recommended — React + Express)
 
----
-
-## 🎨 Screenshot Placeholder
-
-Below is a conceptual layout of the modern dark UI designed for LogHound:
-
-```
-+-----------------------------------------------------------------------------+
-|  🐾 LogHound AI Log Diagnostics                                              |
-+-----------------------------------------------------------------------------+
-|  [ Preset: PG Pool Exhausted ] [ Preset: K8s OOM ] [ Preset: Node Import ]  |
-+-----------------------------------------------------------------------------+
-|  PASTE LOG LINES:                                                           |
-|  >> 2026-06-25 10:14:02.128 UTC [4852] FATAL: remaining connection slots... |
-|                                                                             |
-|  [🐕 RUN DIAGNOSTICS]                                                        |
-+-----------------------------------------------------------------------------+
-|  🎯 DIAGNOSTICS REPORT                                                      |
-|  +-----------------------------------------------------------------------+  |
-|  | 🚨 SEVERITY: CRITICAL (Database Pool Exhaustion detected)              |  |
-|  +-----------------------------------------------------------------------+  |
-|  | 📍 LOCATION: base.py | Line 191 | Postgres Database Connect           |  |
-|  |                                                                       |  |
-|  | 🔬 ROOT CAUSE: Connection pool max_connections limit exceeded         |  |
-|  |                                                                       |  |
-|  | 📖 EXPLANATION: Your server is attempting to establish connections to   |  |
-|  |    PostgreSQL, but the database has already reached its limits...     |  |
-|  +-----------------------------------------------------------------------+  |
-+-----------------------------------------------------------------------------+
-```
-
----
-
-## 🚀 Quickstart & Installation
-
-Follow these instructions to run LogHound locally on your system using Python.
-
-### Prerequisites
-
-* Python 3.12 or newer
-* A Google Gemini API Key or an OpenAI API Key
-
-### 1. Clone & Set Up Directory
-Create a project directory or extract files:
+#### 1. Install Dependencies
 ```bash
-cd loghound
+npm install
 ```
 
-### 2. Configure Environment Secrets
-Create a `.env` file in the root directory and add your API key:
-```env
-# Google Gemini API key (Recommended)
-GEMINI_API_KEY="AIzaSyYourGeminiApiKeyHere"
-
-# OR use standard OpenAI API key
-OPENAI_API_KEY="sk-proj-YourOpenAIApiKeyHere"
+#### 2. Configure Environment (Optional)
+You can paste any API key or select a local model directly in the UI **Settings**, or pre-configure `.env`:
+```bash
+cp .env.example .env
 ```
 
-### 3. Install Python Dependencies
-Install requirements inside your virtual environment:
+#### 3. Start the Development Server
+```bash
+npm run dev
+```
+Open **`http://localhost:3000`** in your browser.
+
+#### Production Build
+```bash
+npm run build
+npm start
+```
+
+---
+
+### Option 2: Running with Local Models (Ollama / LM Studio — Free & Private)
+
+1. Start your local model server (e.g. Ollama):
+   ```bash
+   ollama serve
+   ollama pull llama3.2
+   ```
+2. In LogHound **Settings**, select **Local — Ollama (No Key Needed)** (or **LM Studio** / **Custom OpenAI-Compatible Endpoint**).
+3. Click **Verify** to auto-discover your installed local models and start analyzing logs completely offline.
+
+---
+
+### Option 3: Python Streamlit Dashboard
+
 ```bash
 python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
+# Windows: venv\Scripts\activate
+# macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
-```
-
-### 4. Boot the Streamlit Application
-Start the interactive local web dashboard:
-```bash
 streamlit run app.py
 ```
-This will open up your browser at `http://localhost:8501`.
+Open **`http://localhost:8501`** in your browser.
 
 ---
 
-## 📝 Example Log Input
+## 🧪 Testing & Verification
 
-Paste a trace similar to this Kubernetes out-of-memory container failure:
+```bash
+# TypeScript type-check, unit tests, and production build
+npm run lint
+npm test
+npm run build
 
+# Python syntax & unit tests
+python -m py_compile app.py analyzer.py prompts.py utils.py
+python -m unittest discover -s tests
 ```
-Events:
-  Type     Reason       Age                    From               Message
-  ----     ------       ----                   ----               -------
-  Normal   Scheduled    3m20s                  default-scheduler  Successfully assigned web-app-7d9fc to node-12
-  Normal   Pulling      3m18s                  kubelet            Pulling image "node:20-alpine"
-  Normal   Pulled       3m10s                  kubelet            Successfully pulled image "node:20-alpine" in 8s
-  Normal   Created      3m10s                  kubelet            Created container web-server
-  Normal   Started      3m09s                  kubelet            Started container web-server
-  Warning  BackOff      42s (x8 over 2m15s)   kubelet            Back-off restarting failed container
-  Warning  Failed       12s (x3 over 2m30s)   kubelet            Container web-server failed with Exit Code 137 (OOMKilled)
-```
-
----
-
-## 🎯 Example Diagnostics Output
-
-Below is a structured analysis report output by LogHound's backend model:
-
-* **Severity Level:** `🚨 CRITICAL`
-* **Error Location:**
-  * **File:** `Kubelet Container Runtime`
-  * **Line:** `Unknown`
-  * **Function:** `web-server`
-  * **Context:** `Kubernetes Cluster Node Resource Scheduler`
-* **Root Cause Analysis:**
-  * **Fault Category:** `Out Of Memory (OOM)`
-  * **Technical Summary:** Container crashed with Exit Code 137, indicating it exceeded the hard memory limits assigned inside the pod configuration, triggering a kernel OOM termination.
-* **Explanation:**
-  The container named `web-server` was terminated by the Kubernetes node scheduler because it tried to consume more RAM than allowed. Exit Code `137` is a standard Unix code where a process is forcefully stopped (`SIGKILL` or signal 9) by the system's memory killer (`128 + 9 = 137`).
-* **Recommended Remediations:**
-  1. Increase the memory limit values under `resources.limits.memory` inside the pod spec deployment definition.
-  2. Profile the application for memory leaks or configure custom garbage collection thresholds.
-
----
-
-## 📝 Project Status
-
-🟢 **Active Development**
-
-**Current Version:** `v0.1.0-alpha`
-
-### Features Completed:
-- **Connected Codebase Context:** Upload or drag-and-drop your workspace directories or individual files to isolate precise line-level source code repairs.
-- **SRE Co-operative Agent Engine:** Triages raw log events, maps error callstacks, and provides structured explanations.
-- **Visual Chronological Timeline:** Automatically generates elegant step-by-step incident events chronologically.
-- **Sanitization Safe-Mode:** Automated regex-based pre-scrubbing of credentials, passwords, and private API keys before context transmission.
-
-### In Development & Planned:
-- **VS Code Extension:** Right-click traceback lines in your editor to instantly fetch SRE solutions in a sidebar.
-- **Terminal CLI:** A lightweight CLI utility to run `loghound analyze server.log` directly in your terminal.
-- **Local LLM Support:** Offline log analysis using quantized LLMs (Llama 3, Mistral) for privacy-first secure environments.
-- **Real-time Log Streaming:** Live direct integration with FluentBit, Logstash, or Datadog API ingestion.
 
 ---
 
 ## 📄 License
 
-This project is licensed under the Apache-2.0 License. See the [LICENSE](./LICENSE) details.
-
-🐾 **LogHound** — Sniffing out error bugs before they bite your uptime.
+Licensed under the Apache-2.0 License. See [LICENSE](./LICENSE) for details.

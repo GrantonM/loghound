@@ -52,6 +52,11 @@ import {
   SanitizationResult,
   parseTracebackDynamically
 } from "./utils";
+import {
+  PROVIDER_PRESETS,
+  ProviderId,
+  detectProviderFromKey,
+} from "./providers";
 
 interface CodebaseFile {
   name: string;
@@ -89,15 +94,15 @@ export default function App() {
   }, [logs, safeMode]);
 
   // Dynamic Provider & Models States
-  const [provider, setProvider] = useState<"openrouter" | "openai" | "anthropic" | "gemini">("openrouter");
+  const [provider, setProvider] = useState<ProviderId>("openrouter");
   const [apiKey, setApiKey] = useState<string>("");
+  const [baseUrl, setBaseUrl] = useState<string>(PROVIDER_PRESETS.openrouter.baseUrl);
   const [activeModel, setActiveModel] = useState<string>("google/gemma-2-9b-it:free");
-  const [customModels, setCustomModels] = useState<string[]>([
-    "google/gemma-2-9b-it:free",
-    "google/gemini-2.5-flash",
-    "meta-llama/llama-3-8b-instruct:free",
-    "deepseek/deepseek-chat"
-  ]);
+  const [customModels, setCustomModels] = useState<string[]>(
+    PROVIDER_PRESETS.openrouter.suggestedModels
+  );
+  const [verifying, setVerifying] = useState<boolean>(false);
+  const [verifyStatus, setVerifyStatus] = useState<{ ok: boolean; message: string } | null>(null);
 
   const [showOnboarding, setShowOnboarding] = useState<boolean>(true);
   const [showSettings, setShowSettings] = useState<boolean>(false);
@@ -121,14 +126,28 @@ export default function App() {
         if (saved) {
           try {
             const parsed = JSON.parse(saved);
-            if (parsed.provider) setProvider(parsed.provider);
+            if (parsed.provider && parsed.provider in PROVIDER_PRESETS) setProvider(parsed.provider);
             if (parsed.apiKey) setApiKey(parsed.apiKey);
+            if (parsed.baseUrl) setBaseUrl(parsed.baseUrl);
+            else if (parsed.provider && parsed.provider in PROVIDER_PRESETS) {
+              setBaseUrl(PROVIDER_PRESETS[parsed.provider as ProviderId].baseUrl);
+            }
             if (parsed.activeModel) setActiveModel(parsed.activeModel);
             if (parsed.customModels) setCustomModels(parsed.customModels);
             if (parsed.demoMode !== undefined) {
               setDemoMode(parsed.demoMode);
-              // Only skip onboarding if there's a key OR demo mode is true OR server-side key is active
-              if (parsed.apiKey || parsed.demoMode === true || srvConfig.hasGeminiKey) {
+              const hasServerKey = Boolean(
+                srvConfig.hasGeminiKey ||
+                  srvConfig.hasOpenrouterKey ||
+                  srvConfig.hasOpenaiKey ||
+                  srvConfig.hasAnthropicKey ||
+                  srvConfig.hasGroqKey ||
+                  srvConfig.hasDeepseekKey ||
+                  srvConfig.hasMistralKey ||
+                  srvConfig.hasLocalLlmUrl
+              );
+              const isLocal = parsed.provider && PROVIDER_PRESETS[parsed.provider as ProviderId]?.isLocal;
+              if (parsed.apiKey || parsed.demoMode === true || hasServerKey || isLocal) {
                 setShowOnboarding(false);
               }
             }
@@ -136,26 +155,40 @@ export default function App() {
             console.error("Failed to load local config", e);
           }
         } else {
-          // No saved configuration, let's auto-configure if a server-side Gemini key is present!
-          if (srvConfig.hasGeminiKey) {
-            setProvider("gemini");
-            setActiveModel("gemini-2.5-flash");
+          // Auto-configure if any server-side provider key or local LLM URL is present
+          let detectedProvider: ProviderId | null = null;
+          if (srvConfig.hasOpenrouterKey) detectedProvider = "openrouter";
+          else if (srvConfig.hasGeminiKey) detectedProvider = "gemini";
+          else if (srvConfig.hasOpenaiKey) detectedProvider = "openai";
+          else if (srvConfig.hasAnthropicKey) detectedProvider = "anthropic";
+          else if (srvConfig.hasGroqKey) detectedProvider = "groq";
+          else if (srvConfig.hasDeepseekKey) detectedProvider = "deepseek";
+          else if (srvConfig.hasMistralKey) detectedProvider = "mistral";
+          else if (srvConfig.hasLocalLlmUrl) detectedProvider = "custom";
+
+          if (detectedProvider) {
+            const preset = PROVIDER_PRESETS[detectedProvider];
+            const effectiveUrl =
+              detectedProvider === "custom" && srvConfig.localLlmBaseUrl
+                ? srvConfig.localLlmBaseUrl
+                : preset.baseUrl;
+            setProvider(detectedProvider);
+            setBaseUrl(effectiveUrl);
+            setActiveModel(preset.defaultModel);
+            setCustomModels(preset.suggestedModels);
             setDemoMode(false);
             setShowOnboarding(false);
-            // Save this initial config
-            const config = {
-              provider: "gemini" as const,
-              apiKey: "",
-              activeModel: "gemini-2.5-flash",
-              customModels: [
-                "google/gemma-2-9b-it:free",
-                "google/gemini-2.5-flash",
-                "meta-llama/llama-3-8b-instruct:free",
-                "deepseek/deepseek-chat"
-              ],
-              demoMode: false
-            };
-            localStorage.setItem("loghound_config", JSON.stringify(config));
+            localStorage.setItem(
+              "loghound_config",
+              JSON.stringify({
+                provider: detectedProvider,
+                apiKey: "",
+                baseUrl: effectiveUrl,
+                activeModel: preset.defaultModel,
+                customModels: preset.suggestedModels,
+                demoMode: false,
+              })
+            );
           }
         }
       })
@@ -184,28 +217,85 @@ export default function App() {
   }, []);
 
   const saveConfig = (
-    newProvider: "openrouter" | "openai" | "anthropic" | "gemini",
+    newProvider: ProviderId,
     newKey: string,
     newModel: string,
     newCustomList: string[],
-    isDemo: boolean
+    isDemo: boolean,
+    newBaseUrl: string = baseUrl
   ) => {
     const config = {
       provider: newProvider,
       apiKey: newKey,
+      baseUrl: newBaseUrl,
       activeModel: newModel,
       customModels: newCustomList,
-      demoMode: isDemo
+      demoMode: isDemo,
     };
     localStorage.setItem("loghound_config", JSON.stringify(config));
-    
+
     setProvider(newProvider);
     setApiKey(newKey);
+    setBaseUrl(newBaseUrl);
     setActiveModel(newModel);
     setCustomModels(newCustomList);
     setDemoMode(isDemo);
     setShowSettings(false);
     setShowOnboarding(false);
+  };
+
+  const handleProviderSelect = (newProv: ProviderId) => {
+    const preset = PROVIDER_PRESETS[newProv];
+    setProvider(newProv);
+    setBaseUrl(preset.baseUrl);
+    setActiveModel(preset.defaultModel);
+    setCustomModels(preset.suggestedModels);
+    setVerifyStatus(null);
+  };
+
+  const handleApiKeyChange = (val: string) => {
+    setApiKey(val);
+    setVerifyStatus(null);
+    const inferred = detectProviderFromKey(val);
+    if (inferred && inferred !== provider && !PROVIDER_PRESETS[provider].isLocal) {
+      const preset = PROVIDER_PRESETS[inferred];
+      setProvider(inferred);
+      setBaseUrl(preset.baseUrl);
+      setActiveModel(preset.defaultModel);
+      setCustomModels(preset.suggestedModels);
+    }
+  };
+
+  const handleVerifyProvider = async () => {
+    setVerifying(true);
+    setVerifyStatus(null);
+    try {
+      const res = await fetch("/api/verify-provider", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider, apiKey, baseUrl }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setVerifyStatus({ ok: false, message: data.error || "Verification failed." });
+        return;
+      }
+      if (data.provider && data.provider in PROVIDER_PRESETS) {
+        setProvider(data.provider as ProviderId);
+      }
+      if (Array.isArray(data.models) && data.models.length > 0) {
+        setCustomModels(data.models);
+        if (!data.models.includes(activeModel)) {
+          setActiveModel(data.models[0]);
+        }
+      }
+      setDemoMode(false);
+      setVerifyStatus({ ok: true, message: data.message || "Connected and verified!" });
+    } catch (err: any) {
+      setVerifyStatus({ ok: false, message: err?.message || "Network error during verification." });
+    } finally {
+      setVerifying(false);
+    }
   };
 
   // Client-side log diagnostics metadata
@@ -530,6 +620,7 @@ const billingRouter = require('./routes/billing');`
           model: activeModel,
           provider: provider,
           apiKey: apiKey,
+          baseUrl: baseUrl,
           codebaseFiles: codebaseFiles.map(f => ({ name: f.name, content: f.content }))
         })
       });
@@ -727,59 +818,90 @@ const billingRouter = require('./routes/billing');`
                 </button>
               </div>
 
-              <div className="space-y-4">
+              <div className="space-y-3.5 max-h-[75vh] overflow-y-auto pr-1">
                 {/* Provider Selection */}
                 <div className="space-y-1">
                   <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-wide flex items-center gap-1">
-                    <Globe className="h-3.5 w-3.5 text-orange-500" /> Provider API Gateway
+                    <Globe className="h-3.5 w-3.5 text-orange-500" /> Provider / Local LLM Gateway
                   </label>
                   <select
                     value={provider}
-                    onChange={(e) => {
-                      const val = e.target.value as any;
-                      setProvider(val);
-                      // Default model choices for provider
-                      if (val === "openrouter") setActiveModel("google/gemma-2-9b-it:free");
-                      else if (val === "openai") setActiveModel("gpt-4o-mini");
-                      else if (val === "gemini") setActiveModel("gemini-2.5-flash");
-                      else if (val === "anthropic") setActiveModel("claude-3-5-sonnet-latest");
-                    }}
+                    onChange={(e) => handleProviderSelect(e.target.value as ProviderId)}
                     className="w-full bg-white/[0.03] backdrop-blur-md border border-white/[0.08] rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-orange-500 focus:bg-[#212124] cursor-pointer font-bold transition-all duration-200"
                   >
-                    <option value="openrouter">OpenRouter (Supports custom model list)</option>
-                    <option value="openai">OpenAI Official (API Keys)</option>
-                    <option value="gemini">Google Gemini Developer Platform</option>
-                    <option value="anthropic">Anthropic Console</option>
+                    {Object.values(PROVIDER_PRESETS).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
-                {/* API Key Input */}
+                {/* Endpoint Base URL (Editable for Local / Custom) */}
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-wide flex items-center gap-1">
+                    <Server className="h-3.5 w-3.5 text-orange-500" /> Endpoint Base URL
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="http://localhost:11434/v1"
+                    value={baseUrl}
+                    onChange={(e) => {
+                      setBaseUrl(e.target.value);
+                      setVerifyStatus(null);
+                    }}
+                    className="w-full bg-white/[0.03] border border-white/[0.08] rounded-xl px-3 py-2 text-[11px] font-mono text-zinc-200 placeholder-zinc-500 outline-none focus:border-orange-500"
+                  />
+                </div>
+
+                {/* API Key Input + Auto-Verify */}
                 <div className="space-y-1">
                   <div className="flex justify-between items-center">
                     <label className="text-[10px] font-bold text-zinc-400 uppercase tracking-wide flex items-center gap-1">
-                      <Key className="h-3.5 w-3.5 text-orange-500" /> API Access Token
+                      <Key className="h-3.5 w-3.5 text-orange-500" /> API Key {PROVIDER_PRESETS[provider].isLocal ? "(Optional for Local)" : "(Auto-detects provider)"}
                     </label>
-                    {provider === "openrouter" && (
-                      <a 
-                        href="https://openrouter.ai/keys" 
-                        target="_blank" 
-                        rel="noreferrer" 
+                    {PROVIDER_PRESETS[provider].keyUrl && (
+                      <a
+                        href={PROVIDER_PRESETS[provider].keyUrl}
+                        target="_blank"
+                        rel="noreferrer"
                         className="text-[9px] text-orange-400 hover:underline flex items-center gap-0.5"
                       >
-                        Get Free Key <ExternalLink className="h-2.5 w-2.5" />
+                        Get Key <ExternalLink className="h-2.5 w-2.5" />
                       </a>
                     )}
                   </div>
-                  <input
-                    type="password"
-                    placeholder={apiKey ? "••••••••••••••••••••••••••••" : `Paste your ${provider.toUpperCase()} API key`}
-                    value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
-                    className="w-full bg-white/[0.03] backdrop-blur-md border border-white/[0.08] rounded-xl px-3 py-2 text-xs text-white placeholder-zinc-500 outline-none focus:border-orange-500 transition-all duration-200"
-                  />
-                  <p className="text-[9px] text-zinc-500 font-medium leading-normal mt-1">
-                    API keys are saved in your secure local sandbox and never transmitted directly outside of your requests.
-                  </p>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="password"
+                      placeholder={
+                        PROVIDER_PRESETS[provider].isLocal
+                          ? "Not required for local Ollama / LM Studio"
+                          : "Paste any API key (auto-detects provider)"
+                      }
+                      value={apiKey}
+                      onChange={(e) => handleApiKeyChange(e.target.value)}
+                      className="flex-1 bg-white/[0.03] backdrop-blur-md border border-white/[0.08] rounded-xl px-3 py-2 text-xs text-white placeholder-zinc-500 outline-none focus:border-orange-500 transition-all duration-200"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleVerifyProvider}
+                      disabled={verifying}
+                      className="px-3 py-2 bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] rounded-xl text-[10px] font-bold text-orange-400 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {verifying ? "Checking..." : "Verify"}
+                    </button>
+                  </div>
+                  {verifyStatus && (
+                    <p
+                      className={`text-[10px] font-medium mt-1 ${
+                        verifyStatus.ok ? "text-emerald-400" : "text-red-400"
+                      }`}
+                    >
+                      {verifyStatus.ok ? "✓ " : "✕ "}
+                      {verifyStatus.message}
+                    </p>
+                  )}
                 </div>
 
                 {/* Model ID Selection */}
@@ -792,50 +914,31 @@ const billingRouter = require('./routes/billing');`
                     onChange={(e) => setActiveModel(e.target.value)}
                     className="w-full bg-white/[0.03] backdrop-blur-md border border-white/[0.08] rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-orange-500 focus:bg-[#212124] cursor-pointer font-bold font-mono transition-all duration-200"
                   >
-                    {provider === "openrouter" ? (
-                      customModels.map((m) => (
-                        <option key={m} value={m}>{m}</option>
-                      ))
-                    ) : provider === "openai" ? (
-                      <>
-                        <option value="gpt-4o-mini">gpt-4o-mini</option>
-                        <option value="gpt-4o">gpt-4o</option>
-                      </>
-                    ) : provider === "gemini" ? (
-                      <>
-                        <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-                        <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-                      </>
-                    ) : (
-                      <>
-                        <option value="claude-3-5-sonnet-latest">claude-3-5-sonnet-latest</option>
-                        <option value="claude-3-5-haiku-latest">claude-3-5-haiku-latest</option>
-                      </>
-                    )}
+                    {Array.from(new Set([activeModel, ...customModels, ...PROVIDER_PRESETS[provider].suggestedModels])).map((m) => (
+                      <option key={m} value={m}>{m}</option>
+                    ))}
                   </select>
                 </div>
 
-                {/* Add Custom Models Block (OpenRouter specific as requested) */}
-                {provider === "openrouter" && (
-                  <div className="bg-white/[0.02] p-3 rounded-xl border border-white/[0.06] space-y-2">
-                    <p className="text-[9px] font-bold text-orange-500 uppercase tracking-wider">Add Custom OpenRouter Model</p>
-                    <div className="flex gap-1.5">
-                      <input
-                        type="text"
-                        placeholder="e.g., deepseek/deepseek-r1:free"
-                        value={newModelId}
-                        onChange={(e) => setNewModelId(e.target.value)}
-                        className="flex-1 bg-white/[0.01] border border-white/[0.08] rounded-lg px-2 py-1.5 text-[10px] text-white outline-none focus:border-orange-500"
-                      />
-                      <button
-                        onClick={addNewModelId}
-                        className="bg-orange-600 hover:bg-orange-700 text-white rounded-lg px-3 py-1.5 text-[10px] font-bold cursor-pointer"
-                      >
-                        Add
-                      </button>
-                    </div>
+                {/* Add Custom Model ID (Works for ALL providers & local models) */}
+                <div className="bg-white/[0.02] p-3 rounded-xl border border-white/[0.06] space-y-2">
+                  <p className="text-[9px] font-bold text-orange-500 uppercase tracking-wider">Add Custom / Local Model ID</p>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      placeholder="e.g., qwen2.5-coder:7b or deepseek-chat"
+                      value={newModelId}
+                      onChange={(e) => setNewModelId(e.target.value)}
+                      className="flex-1 bg-white/[0.01] border border-white/[0.08] rounded-lg px-2 py-1.5 text-[10px] text-white outline-none focus:border-orange-500"
+                    />
+                    <button
+                      onClick={addNewModelId}
+                      className="bg-orange-600 hover:bg-orange-700 text-white rounded-lg px-3 py-1.5 text-[10px] font-bold cursor-pointer"
+                    >
+                      Add
+                    </button>
                   </div>
-                )}
+                </div>
 
                 {/* Simulated Offline Mode Selection Toggle */}
                 <div className="flex items-center justify-between pt-2 border-t border-[#2d2d2f]">
@@ -850,7 +953,7 @@ const billingRouter = require('./routes/billing');`
 
                 {/* Save button */}
                 <button
-                  onClick={() => saveConfig(provider, apiKey, activeModel, customModels, demoMode)}
+                  onClick={() => saveConfig(provider, apiKey, activeModel, customModels, demoMode, baseUrl)}
                   className="w-full py-2 bg-orange-600 hover:bg-orange-700 text-white font-sans text-xs font-bold rounded-xl transition-all cursor-pointer mt-2"
                 >
                   Save Configuration
@@ -1734,37 +1837,57 @@ const billingRouter = require('./routes/billing');`
             </div>
 
             <div className="bg-white/[0.02] p-4.5 rounded-2xl border border-white/[0.06] space-y-3 text-xs leading-relaxed">
-              <p className="font-bold text-orange-500 uppercase tracking-wider text-[10px]">🔑 API Provider Set Up</p>
+              <p className="font-bold text-orange-500 uppercase tracking-wider text-[10px]">🔑 Universal AI & Local LLM Setup</p>
               <p className="text-zinc-300">
-                To run live, hyper-intelligent log diagnostic sessions, connect to your preferred provider API. We highly recommend getting a free key from <a href="https://openrouter.ai/keys" target="_blank" rel="noreferrer" className="text-orange-400 hover:underline inline-flex items-center gap-0.5">OpenRouter <ExternalLink className="h-3 w-3" /></a> to explore hundreds of open-weights models for free or fractional cents.
+                Paste any API key (OpenRouter, OpenAI, Gemini, Anthropic, Groq, DeepSeek, Mistral, Together, xAI) — LogHound auto-detects and verifies it — or connect directly to a local model like <strong>Ollama</strong> or <strong>LM Studio</strong> with zero API key.
               </p>
               <div className="pt-2 flex flex-col gap-2.5">
                 <div className="flex flex-col sm:flex-row gap-2">
                   <select
                     value={provider}
-                    onChange={(e) => {
-                      const val = e.target.value as any;
-                      setProvider(val);
-                      if (val === "openrouter") setActiveModel("google/gemma-2-9b-it:free");
-                      else if (val === "openai") setActiveModel("gpt-4o-mini");
-                      else if (val === "gemini") setActiveModel("gemini-2.5-flash");
-                      else if (val === "anthropic") setActiveModel("claude-3-5-sonnet-latest");
-                    }}
+                    onChange={(e) => handleProviderSelect(e.target.value as ProviderId)}
                     className="bg-white/[0.03] border border-white/[0.08] focus:bg-[#212124] rounded-xl px-3 py-2 text-xs text-white outline-none cursor-pointer"
                   >
-                    <option value="openrouter">OpenRouter (Default / Free)</option>
-                    <option value="openai">OpenAI Official</option>
-                    <option value="gemini">Google Gemini Developer Platform</option>
-                    <option value="anthropic">Anthropic Console</option>
+                    {Object.values(PROVIDER_PRESETS).map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label}
+                      </option>
+                    ))}
                   </select>
                   <input
                     type="password"
-                    placeholder="Paste your API key/token here"
+                    placeholder={PROVIDER_PRESETS[provider].isLocal ? "No API key required (Local)" : "Paste any API key here"}
                     value={apiKey}
-                    onChange={(e) => setApiKey(e.target.value)}
+                    onChange={(e) => handleApiKeyChange(e.target.value)}
                     className="flex-1 bg-white/[0.03] border border-white/[0.08] rounded-xl px-3 py-2 text-xs text-white placeholder-zinc-500 outline-none focus:border-orange-500"
                   />
                 </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    placeholder="Endpoint Base URL"
+                    value={baseUrl}
+                    onChange={(e) => {
+                      setBaseUrl(e.target.value);
+                      setVerifyStatus(null);
+                    }}
+                    className="flex-1 bg-white/[0.03] border border-white/[0.08] rounded-xl px-3 py-2 text-[11px] font-mono text-zinc-200 placeholder-zinc-500 outline-none focus:border-orange-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleVerifyProvider}
+                    disabled={verifying}
+                    className="px-3.5 py-2 bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.1] rounded-xl text-xs font-bold text-orange-400 cursor-pointer disabled:opacity-50"
+                  >
+                    {verifying ? "Verifying..." : "Verify Connection"}
+                  </button>
+                </div>
+                {verifyStatus && (
+                  <p className={`text-[11px] font-medium ${verifyStatus.ok ? "text-emerald-400" : "text-red-400"}`}>
+                    {verifyStatus.ok ? "✓ " : "✕ "}
+                    {verifyStatus.message}
+                  </p>
+                )}
               </div>
             </div>
 
@@ -1772,7 +1895,7 @@ const billingRouter = require('./routes/billing');`
               <button
                 onClick={() => {
                   setDemoMode(true);
-                  saveConfig(provider, apiKey, activeModel, customModels, true);
+                  saveConfig(provider, apiKey, activeModel, customModels, true, baseUrl);
                 }}
                 className="flex-1 py-3 bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] text-zinc-300 rounded-xl text-xs font-bold transition-all cursor-pointer text-center"
               >
@@ -1781,9 +1904,9 @@ const billingRouter = require('./routes/billing');`
               <button
                 onClick={() => {
                   setDemoMode(false);
-                  saveConfig(provider, apiKey, activeModel, customModels, false);
+                  saveConfig(provider, apiKey, activeModel, customModels, false, baseUrl);
                 }}
-                disabled={!apiKey.trim()}
+                disabled={PROVIDER_PRESETS[provider].requiresKey && !apiKey.trim()}
                 className="flex-1 py-3 bg-orange-600 hover:bg-orange-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold transition-all cursor-pointer text-center flex items-center justify-center gap-1.5"
               >
                 <span>Launch SRE Workspace</span>

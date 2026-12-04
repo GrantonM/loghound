@@ -3,42 +3,225 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import OpenAI from "openai";
 import dotenv from "dotenv";
+import {
+  PROVIDER_PRESETS,
+  ProviderId,
+  detectProviderFromKey,
+  isLocalBaseUrl,
+} from "./src/providers";
 
 // Load environment variables
 dotenv.config();
 
+interface ResolvedProviderConfig {
+  provider: ProviderId;
+  baseUrl: string;
+  apiKey: string;
+  isLocal: boolean;
+}
+
+function getEnvApiKey(provider: ProviderId): string {
+  switch (provider) {
+    case "openrouter":
+      return process.env.OPENROUTER_API_KEY || "";
+    case "openai":
+      return process.env.OPENAI_API_KEY || "";
+    case "gemini":
+      return process.env.GEMINI_API_KEY || "";
+    case "anthropic":
+      return process.env.ANTHROPIC_API_KEY || "";
+    case "groq":
+      return process.env.GROQ_API_KEY || "";
+    case "deepseek":
+      return process.env.DEEPSEEK_API_KEY || "";
+    case "mistral":
+      return process.env.MISTRAL_API_KEY || "";
+    case "together":
+      return process.env.TOGETHER_API_KEY || "";
+    case "xai":
+      return process.env.XAI_API_KEY || "";
+    case "custom":
+      return process.env.CUSTOM_LLM_API_KEY || process.env.API_KEY || "";
+    default:
+      return "";
+  }
+}
+
+function resolveProviderConfig(
+  rawProvider: string | undefined,
+  rawApiKey: string | undefined,
+  rawBaseUrl: string | undefined
+): ResolvedProviderConfig {
+  const trimmedKey = (rawApiKey || "").trim();
+  const trimmedUrl = (rawBaseUrl || "").trim().replace(/\/+$/, "");
+
+  let provider: ProviderId =
+    rawProvider && rawProvider in PROVIDER_PRESETS
+      ? (rawProvider as ProviderId)
+      : "openrouter";
+
+  // Auto-detect provider from key prefix when using default/generic gateway without explicit custom URL
+  if (trimmedKey && !trimmedUrl) {
+    const inferred = detectProviderFromKey(trimmedKey);
+    if (inferred && (provider === "openrouter" || provider === "custom")) {
+      provider = inferred;
+    }
+  }
+
+  const preset = PROVIDER_PRESETS[provider];
+  const baseUrl = trimmedUrl || (provider === "custom" && process.env.LOCAL_LLM_BASE_URL) || preset.baseUrl;
+  const apiKey = trimmedKey || getEnvApiKey(provider);
+  const isLocal = Boolean(preset.isLocal) || isLocalBaseUrl(baseUrl);
+
+  return { provider, baseUrl, apiKey, isLocal };
+}
+
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   // Body parser limit increased to support large logs
   app.use(express.json({ limit: "5mb" }));
 
   // API Config check to see what credentials are set on the server
-  app.get("/api/config", (req: Request, res: Response) => {
+  app.get("/api/config", (_req: Request, res: Response) => {
     res.json({
       hasGeminiKey: !!process.env.GEMINI_API_KEY,
       hasOpenrouterKey: !!process.env.OPENROUTER_API_KEY,
       hasOpenaiKey: !!process.env.OPENAI_API_KEY,
-      hasAnthropicKey: !!process.env.ANTHROPIC_API_KEY
+      hasAnthropicKey: !!process.env.ANTHROPIC_API_KEY,
+      hasGroqKey: !!process.env.GROQ_API_KEY,
+      hasDeepseekKey: !!process.env.DEEPSEEK_API_KEY,
+      hasMistralKey: !!process.env.MISTRAL_API_KEY,
+      hasLocalLlmUrl: !!process.env.LOCAL_LLM_BASE_URL,
+      localLlmBaseUrl: process.env.LOCAL_LLM_BASE_URL || "",
     });
+  });
+
+  // Verify any API key or local/custom OpenAI-compatible endpoint & list available models
+  app.post("/api/verify-provider", async (req: Request, res: Response) => {
+    try {
+      const { provider: rawProvider, apiKey: rawApiKey, baseUrl: rawBaseUrl } = req.body || {};
+      const resolved = resolveProviderConfig(rawProvider, rawApiKey, rawBaseUrl);
+
+      if (!resolved.apiKey && !resolved.isLocal) {
+        res.status(400).json({
+          ok: false,
+          error: `An API key is required for ${PROVIDER_PRESETS[resolved.provider].label} (unless using a local endpoint).`,
+        });
+        return;
+      }
+
+      if (resolved.provider === "anthropic") {
+        const resp = await fetch(`${resolved.baseUrl}/models`, {
+          method: "GET",
+          headers: {
+            "x-api-key": resolved.apiKey,
+            "anthropic-version": "2023-06-01",
+          },
+          signal: AbortSignal.timeout(10000),
+        });
+        if (!resp.ok) {
+          const errText = await resp.text();
+          res.status(401).json({
+            ok: false,
+            error: `Anthropic verification failed (${resp.status}): ${errText.slice(0, 200)}`,
+          });
+          return;
+        }
+        const data = await resp.json();
+        const models = Array.isArray(data?.data)
+          ? data.data.map((m: any) => m.id).filter(Boolean)
+          : PROVIDER_PRESETS.anthropic.suggestedModels;
+        res.json({
+          ok: true,
+          provider: resolved.provider,
+          baseUrl: resolved.baseUrl,
+          models: models.slice(0, 30),
+          message: `Verified Anthropic API key (${models.length} models available).`,
+        });
+        return;
+      }
+
+      // OpenAI-compatible verification (covers OpenAI, OpenRouter, Gemini, Groq, DeepSeek, Mistral, Together, xAI, Ollama, LM Studio, Custom)
+      const modelsUrl = `${resolved.baseUrl}/models`;
+      const headers: Record<string, string> = {};
+      if (resolved.apiKey) {
+        headers["Authorization"] = `Bearer ${resolved.apiKey}`;
+      }
+
+      const resp = await fetch(modelsUrl, {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(10000),
+      });
+
+      if (!resp.ok) {
+        const errText = await resp.text();
+        res.status(resp.status === 401 || resp.status === 403 ? 401 : 400).json({
+          ok: false,
+          provider: resolved.provider,
+          error: `Verification failed at ${modelsUrl} (${resp.status}): ${errText.slice(0, 200)}`,
+        });
+        return;
+      }
+
+      const data = await resp.json();
+      const models: string[] = Array.isArray(data?.data)
+        ? data.data.map((m: any) => m.id).filter(Boolean)
+        : [];
+
+      res.json({
+        ok: true,
+        provider: resolved.provider,
+        baseUrl: resolved.baseUrl,
+        models: models.slice(0, 50),
+        message: resolved.isLocal
+          ? `Connected to local endpoint (${models.length} model${models.length === 1 ? "" : "s"} found).`
+          : `Verified ${PROVIDER_PRESETS[resolved.provider].label} (${models.length} models available).`,
+      });
+    } catch (error: any) {
+      res.status(500).json({
+        ok: false,
+        error:
+          error?.name === "TimeoutError"
+            ? "Connection timed out. Make sure the local server or endpoint is running and reachable."
+            : error?.message || "Failed to verify provider endpoint.",
+      });
+    }
   });
 
   // API Endpoint for Log Analysis
   app.post("/api/analyze", async (req: Request, res: Response) => {
     try {
-      const { logs, model = "google/gemma-4-31b-it:free", provider = "openrouter", apiKey = "", codebaseFiles = [] } = req.body;
+      const {
+        logs,
+        model = "google/gemma-2-9b-it:free",
+        provider: rawProvider = "openrouter",
+        apiKey: rawApiKey = "",
+        baseUrl: rawBaseUrl = "",
+        codebaseFiles = [],
+      } = req.body;
 
       if (!logs || typeof logs !== "string" || !logs.trim()) {
         res.status(400).json({ error: "Log content is required and must be a string." });
         return;
       }
 
+      const resolved = resolveProviderConfig(rawProvider, rawApiKey, rawBaseUrl);
+
+      if (!resolved.apiKey && !resolved.isLocal) {
+        res.status(400).json({
+          error: `${PROVIDER_PRESETS[resolved.provider].label} API Key is required. Set it in Settings or switch to a local endpoint.`,
+        });
+        return;
+      }
+
       const systemInstruction = `You are an elite team of cooperative principal software reliability engineers (LogHound Multi-Agent SRE Team) operating together to diagnose logs.
 Your team consists of three expert agents:
-1. **Triage Specialist (Cohere: North Mini)**: Focuses on mapping incident chronology, locating stack traces, files, lines, and isolating raw log evidence.
-2. **Factual Auditor (Google: Gemma 4)**: Focuses on separating observable facts from inferences/hypotheses, computing confidence scores, and identifying secondary factors.
-3. **Lead SRE Coordinator (OpenAI: GPT-OSS)**: Synthesizes the final explanations, ranks contributors, outlines actionable step-by-step code remediations, and outputs the final report.
+1. **Triage Specialist**: Focuses on mapping incident chronology, locating stack traces, files, lines, and isolating raw log evidence.
+2. **Factual Auditor**: Focuses on separating observable facts from inferences/hypotheses, computing confidence scores, and identifying secondary factors.
+3. **Lead SRE Coordinator**: Synthesizes the final explanations, ranks contributors, outlines actionable step-by-step code remediations, and outputs the final report.
 
 CRITICAL ANTI-HALLUCINATION & FACTUAL INTEGRITY DIRECTIVES:
 - NO HALLUCINATIONS: You are strictly forbidden from making assumptions, guessing, or fabricating details that are not explicitly present in the provided logs or codebase files context.
@@ -98,17 +281,17 @@ JSON Schema:
   ],
   "multi_agent_transcript": [
     {
-      "agent": "Triage Specialist (Cohere: North Mini)",
+      "agent": "Triage Specialist",
       "action": "string (what action this agent took)",
       "findings": "string (key insights compiled by this agent)"
     },
     {
-      "agent": "Factual Auditor (Google: Gemma 4)",
+      "agent": "Factual Auditor",
       "action": "string (what action this agent took)",
       "findings": "string (verification and confidence levels calculated)"
     },
     {
-      "agent": "Lead SRE Coordinator (OpenAI: GPT-OSS)",
+      "agent": "Lead SRE Coordinator",
       "action": "string (what action this agent took)",
       "findings": "string (final syntheses and mitigation strategy)"
     }
@@ -152,91 +335,21 @@ Strict Instruction: You must NOT hallucinate or assume any information that is n
 
       let responseText = "";
 
-      // Dynamic routing to active provider
-      if (provider === "openrouter") {
-        const actualKey = apiKey || process.env.OPENROUTER_API_KEY;
-        if (!actualKey) {
-          res.status(400).json({ error: "OpenRouter API Key is required. Please set it in Settings." });
-          return;
-        }
-        const client = new OpenAI({
-          apiKey: actualKey,
-          baseURL: "https://openrouter.ai/api/v1",
-          defaultHeaders: {
-            "HTTP-Referer": "https://ai.studio/build",
-            "X-Title": "LogHound SRE",
-          }
-        });
-        const completion = await client.chat.completions.create({
-          model: model,
-          messages: [
-            { role: "system", content: systemInstruction },
-            { role: "user", content: userPrompt }
-          ],
-          temperature: 0.1
-        });
-        responseText = completion.choices[0]?.message?.content || "";
-      } else if (provider === "openai") {
-        const actualKey = apiKey || process.env.OPENAI_API_KEY;
-        if (!actualKey) {
-          res.status(400).json({ error: "OpenAI API Key is required. Please set it in Settings." });
-          return;
-        }
-        const client = new OpenAI({
-          apiKey: actualKey,
-          baseURL: "https://api.openai.com/v1",
-        });
-        const completion = await client.chat.completions.create({
-          model: model,
-          messages: [
-            { role: "system", content: systemInstruction },
-            { role: "user", content: userPrompt }
-          ],
-          temperature: 0.1
-        });
-        responseText = completion.choices[0]?.message?.content || "";
-      } else if (provider === "gemini") {
-        const actualKey = apiKey || process.env.GEMINI_API_KEY;
-        if (!actualKey) {
-          res.status(400).json({ error: "Google Gemini API Key is required. Please set it in Settings." });
-          return;
-        }
-        // Gemini OpenAI compatibility endpoint
-        const client = new OpenAI({
-          apiKey: actualKey,
-          baseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
-        });
-        const completion = await client.chat.completions.create({
-          model: model,
-          messages: [
-            { role: "system", content: systemInstruction },
-            { role: "user", content: userPrompt }
-          ],
-          temperature: 0.1
-        });
-        responseText = completion.choices[0]?.message?.content || "";
-      } else if (provider === "anthropic") {
-        const actualKey = apiKey || process.env.ANTHROPIC_API_KEY;
-        if (!actualKey) {
-          res.status(400).json({ error: "Anthropic API Key is required. Please set it in Settings." });
-          return;
-        }
-        const anthropicResponse = await fetch("https://api.anthropic.com/v1/messages", {
+      if (resolved.provider === "anthropic") {
+        const anthropicResponse = await fetch(`${resolved.baseUrl}/messages`, {
           method: "POST",
           headers: {
-            "x-api-key": actualKey,
+            "x-api-key": resolved.apiKey,
             "anthropic-version": "2023-06-01",
-            "content-type": "application/json"
+            "content-type": "application/json",
           },
           body: JSON.stringify({
-            model: model,
+            model,
             max_tokens: 4000,
             system: systemInstruction,
-            messages: [
-              { role: "user", content: userPrompt }
-            ],
-            temperature: 0.1
-          })
+            messages: [{ role: "user", content: userPrompt }],
+            temperature: 0.1,
+          }),
         });
         if (!anthropicResponse.ok) {
           const errorText = await anthropicResponse.text();
@@ -245,7 +358,29 @@ Strict Instruction: You must NOT hallucinate or assume any information that is n
         const data = await anthropicResponse.json();
         responseText = data.content?.[0]?.text || "";
       } else {
-        throw new Error(`Unsupported API Provider: ${provider}`);
+        const defaultHeaders =
+          resolved.provider === "openrouter"
+            ? {
+                "HTTP-Referer": "https://github.com/GrantonM/loghound",
+                "X-Title": "LogHound SRE",
+              }
+            : undefined;
+
+        const client = new OpenAI({
+          apiKey: resolved.apiKey || "local-llm",
+          baseURL: resolved.baseUrl,
+          defaultHeaders,
+        });
+
+        const completion = await client.chat.completions.create({
+          model,
+          messages: [
+            { role: "system", content: systemInstruction },
+            { role: "user", content: userPrompt },
+          ],
+          temperature: 0.1,
+        });
+        responseText = completion.choices[0]?.message?.content || "";
       }
 
       if (!responseText) {
@@ -263,8 +398,8 @@ Strict Instruction: You must NOT hallucinate or assume any information that is n
       res.json(parsedData);
     } catch (error: any) {
       console.error("Analysis route error:", error);
-      res.status(500).json({ 
-        error: error.message || "An unexpected error occurred during diagnostics." 
+      res.status(500).json({
+        error: error.message || "An unexpected error occurred during diagnostics.",
       });
     }
   });
@@ -279,7 +414,7 @@ Strict Instruction: You must NOT hallucinate or assume any information that is n
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
-    app.get("*", (req, res) => {
+    app.get("*", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });
   }
